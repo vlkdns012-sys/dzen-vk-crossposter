@@ -34,6 +34,7 @@ jobs:
       - name: Crosspost
         env:
           VK_TOKEN: ${{ secrets.VK_TOKEN }}
+          VK_USER_TOKEN: ${{ secrets.VK_USER_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: python crosspost.py
 
