@@ -1,0 +1,51 @@
+name: Dzen → VK crosspost
+
+on:
+  schedule:
+    # Каждые 30 минут. GitHub может задержать запуск на 5–15 минут.
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Проверка без публикации"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dzen-vk-crosspost
+  cancel-in-progress: false
+
+jobs:
+  crosspost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Crosspost
+        env:
+          VK_TOKEN: ${{ secrets.VK_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: python crosspost.py
+
+      - name: Save state
+        if: always()
+        run: |
+          if git diff --quiet -- state.json; then
+            echo "Состояние не изменилось."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "state: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push
+          fi
