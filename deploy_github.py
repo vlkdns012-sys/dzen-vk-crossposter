@@ -12,7 +12,8 @@
 Требуется:
   - GITHUB_TOKEN — classic PAT со scopes: repo, workflow
     (или fine-grained: Contents RW, Workflows RW, Secrets RW, Administration RW)
-  - VK_TOKEN — ключ доступа сообщества ВК с правами wall и photos
+  - VK_TOKEN — ключ доступа сообщества ВК с правом wall
+  - VK_USER_TOKEN — пользовательский ключ с правами photos, wall, offline (для обложек)
 
 Запуск:
   pip install -r requirements-deploy.txt
