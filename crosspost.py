@@ -403,12 +403,13 @@ def main(argv=None) -> int:
 
     if not items:
         log("В ленте нет постов — выходим.")
-        if not dry_run:
+        if dirty and not dry_run:
             state["last_run"] = utc_now()
             save_state(state_path, state)
         return 0
 
     seen = state["seen"]
+    dirty = False
     postable = [
         item for item in items
         if item_key(item) not in seen and (item.get("title") or item.get("text"))
@@ -421,6 +422,7 @@ def main(argv=None) -> int:
             "reason": "пустой пост (нет заголовка и текста)",
             "at": utc_now(),
         }
+        dirty = True
 
     first_run = not any(entry.get("status") == "posted" for entry in seen.values())
     if first_run:
@@ -438,6 +440,7 @@ def main(argv=None) -> int:
                     "reason": "стартовый бэкфилл",
                     "at": utc_now(),
                 }
+                dirty = True
 
         postable = selected
         log(f"Первый запуск: берём последние {max(0, backfill)} пост(ов), остальные помечаем пропущенными.")
@@ -449,7 +452,7 @@ def main(argv=None) -> int:
 
     if not postable:
         log("Новых постов нет.")
-        if not dry_run:
+        if dirty and not dry_run:
             state["last_run"] = utc_now()
             save_state(state_path, state)
         return 0
@@ -511,13 +514,16 @@ def main(argv=None) -> int:
             "title": title,
             "at": utc_now(),
         }
+        dirty = True
         posted_count += 1
         log(f"Опубликовано: https://vk.ru/wall-{group_id}_{post_id}")
-        save_state(state_path, state)
+        if not dry_run:
+            state["last_run"] = utc_now()
+            save_state(state_path, state)
         time.sleep(2)
 
-    state["last_run"] = utc_now()
-    if not dry_run:
+    if dirty and not dry_run:
+        state["last_run"] = utc_now()
         save_state(state_path, state)
     log(f"Готово. Опубликовано постов: {posted_count}.")
     return 1 if failed else 0
