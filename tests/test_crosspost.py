@@ -103,8 +103,11 @@ class CrosspostTestCase(unittest.TestCase):
         global FEED
         FEED = [make_item(i, 1000 + i) for i in range(5)]
         self.run_main()
+        state_after_first = self.state_path.read_bytes()
         self.assertEqual(self.run_main(), 0)
         self.assertEqual(len(self.fake_vk.messages), 2)
+        # Без новых постов state не должен меняться (иначе лишний коммит каждый запуск).
+        self.assertEqual(self.state_path.read_bytes(), state_after_first)
 
     def test_new_post_is_published_once(self):
         global FEED
