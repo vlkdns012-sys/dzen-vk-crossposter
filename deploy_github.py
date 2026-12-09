@@ -6,7 +6,7 @@
 Что делает:
   1. Создаёт репозиторий в аккаунте владельца токена (по умолчанию vlkdns012-sys).
   2. Загружает crosspost.py, config.json, workflow и README.
-  3. Записывает VK_TOKEN в GitHub Secrets (если установлен PyNaCl).
+  3. Записывает VK_TOKEN и VK_USER_TOKEN в GitHub Secrets (если установлен PyNaCl).
   4. Запускает workflow вручную для проверки.
 
 Требуется:
@@ -273,6 +273,17 @@ def main(argv=None) -> int:
         except GitHubError as exc:
             log(f"  ! не удалось записать секрет: {exc}")
             log(f"  ! добавьте VK_TOKEN вручную: https://github.com/{owner}/{repo}/settings/secrets/actions")
+        vk_user_token = os.environ.get("VK_USER_TOKEN", "").strip()
+        if vk_user_token:
+            try:
+                set_secret(token, owner, repo, "VK_USER_TOKEN", vk_user_token)
+            except ImportError:
+                log("  ! PyNaCl не установлен — VK_USER_TOKEN не записан")
+            except GitHubError as exc:
+                log(f"  ! не удалось записать VK_USER_TOKEN: {exc}")
+                log("  ! добавьте VK_USER_TOKEN вручную в Secrets")
+        else:
+            log("  = VK_USER_TOKEN не задан — обложки работать не будут")
     else:
         log("Секреты: пропущены (--skip-secrets).")
 
