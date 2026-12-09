@@ -7,6 +7,6 @@
   "hashtags": "",
   "initial_backfill": 1,
   "max_posts_per_run": 3,
-  "attach_images": false,
+  "attach_images": true,
   "dry_run": false
 }
