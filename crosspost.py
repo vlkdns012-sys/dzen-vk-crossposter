@@ -282,12 +282,17 @@ class VKError(RuntimeError):
 
 
 class VK:
-    def __init__(self, token: str, version: str = "5.199"):
+    def __init__(self, token: str, version: str = "5.199", photo_token: str | None = None):
         self.token = token
         self.version = version
+        self.photo_token = (photo_token or "").strip() or None
 
-    def call(self, method: str, **params):
-        params.update({"access_token": self.token, "v": self.version})
+    @property
+    def has_photo_token(self) -> bool:
+        return bool(self.photo_token)
+
+    def _call(self, token: str, method: str, **params):
+        params.update({"access_token": token, "v": self.version})
         body = urllib.parse.urlencode(params).encode("utf-8")
         request = urllib.request.Request(
             f"{VK_API}/{method}",
@@ -308,12 +313,11 @@ class VK:
             raise VKError(int(error.get("error_code", 0)), str(error.get("error_msg", "")))
         return payload.get("response")
 
-    def upload_wall_photo(self, group_id: int, image: bytes, filename: str) -> str:
-        upload = self.call("photos.getWallUploadServer", group_id=group_id)
-        upload_url = upload["upload_url"]
+    def call(self, method: str, **params):
+        return self._call(self.token, method, **params)
 
+    def _upload_file(self, upload_url: str, image: bytes, filename: str, mime: str) -> dict:
         boundary = "----crossposter" + uuid.uuid4().hex
-        mime = mimetypes.guess_type(filename)[0] or "image/jpeg"
         body = bytearray()
         body += f"--{boundary}\r\n".encode()
         body += (
@@ -327,22 +331,55 @@ class VK:
             upload_url,
             data=bytes(body),
             headers={
-                "User-Agent": "dzen-vk-crossposter/1.0",
+                "User-Agent": "Mozilla/5.0 (compatible; dzen-vk-crossposter/1.0)",
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
             },
         )
         with urllib.request.urlopen(request, timeout=120) as response:
             uploaded = json.loads(response.read().decode("utf-8"))
+        if not uploaded.get("photo"):
+            raise RuntimeError("сервер ВК не принял файл изображения")
+        return uploaded
 
-        saved = self.call(
-            "photos.saveWallPhoto",
-            group_id=group_id,
-            server=uploaded["server"],
-            photo=uploaded["photo"],
-            hash=uploaded["hash"],
-        )
-        photo = saved[0]
-        return f"photo{photo['owner_id']}_{photo['id']}"
+    def upload_wall_photo(self, group_id: int, image: bytes, filename: str,
+                          mime: str | None = None, attempts: int = 6) -> str:
+        # Загрузка обложки на стену требует пользовательского ключа:
+        # с ключом сообщества photos.getWallUploadServer возвращает error 27.
+        if not self.photo_token:
+            raise RuntimeError("не задан VK_USER_TOKEN — загрузка обложек недоступна")
+
+        part_mime = mime or mimetypes.guess_type(filename)[0] or "image/jpeg"
+        last_error: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                upload = self._call(
+                    self.photo_token, "photos.getWallUploadServer", group_id=group_id
+                )
+                uploaded = self._upload_file(upload["upload_url"], image, filename, part_mime)
+                saved = self._call(
+                    self.photo_token,
+                    "photos.saveWallPhoto",
+                    group_id=group_id,
+                    server=uploaded["server"],
+                    photo=uploaded["photo"],
+                    hash=uploaded["hash"],
+                )
+                photo = saved[0]
+                attachment = f"photo{photo['owner_id']}_{photo['id']}"
+                if photo.get("access_key"):
+                    attachment += f"_{photo['access_key']}"
+                return attachment
+            except VKError as exc:
+                last_error = exc
+                if exc.code in (5, 15, 27):
+                    break
+                if attempt < attempts:
+                    time.sleep(4 * attempt)
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                if attempt < attempts:
+                    time.sleep(4 * attempt)
+        raise RuntimeError(f"не удалось загрузить обложку: {last_error}")
 
     def wall_post(self, group_id: int, message: str, attachment: str | None) -> int:
         params = {
@@ -386,6 +423,7 @@ def main(argv=None) -> int:
     group_id = int(re.sub(r"\D", "", str(cfg["vk_group_id"])))
     max_posts = args.max_posts if args.max_posts is not None else int(cfg["max_posts_per_run"])
     token = os.environ.get("VK_TOKEN", "").strip()
+    photo_token = os.environ.get("VK_USER_TOKEN", "").strip()
     dry_run = bool(args.dry_run or cfg.get("dry_run") or os.environ.get("DRY_RUN") == "1")
 
     log(f"Канал Дзена: {channel_id}")
@@ -394,6 +432,8 @@ def main(argv=None) -> int:
     if not dry_run and not token:
         log("ОШИБКА: не задан VK_TOKEN. Добавьте секрет VK_TOKEN или запустите с --dry-run.")
         return 2
+    if not dry_run and cfg.get("attach_images") and not photo_token:
+        log("ВНИМАНИЕ: не задан VK_USER_TOKEN — обложки прикрепляться не будут.")
 
     try:
         items = fetch_channel_items(channel_id, pages=max(1, args.pages))
@@ -457,7 +497,7 @@ def main(argv=None) -> int:
             save_state(state_path, state)
         return 0
 
-    vk = VK(token, str(cfg.get("vk_api_version", "5.199"))) if not dry_run else None
+    vk = VK(token, str(cfg.get("vk_api_version", "5.199")), photo_token) if not dry_run else None
     posted_count = 0
     failed = False
 
@@ -477,22 +517,32 @@ def main(argv=None) -> int:
         attachment = None
         image_url = item_image(item)
         if cfg.get("attach_images") and image_url:
-            try:
-                image, content_type = http_bytes(image_url)
-                if not content_type.lower().startswith("image/"):
-                    raise RuntimeError(f"неожиданный Content-Type: {content_type}")
-                ext = mimetypes.guess_extension(content_type.split(";")[0].strip()) or ".jpg"
-                attachment = vk.upload_wall_photo(group_id, image, "cover" + ext)
-                log(f"Обложка загружена: {attachment}")
-            except VKError as exc:
-                if exc.code == 27:
-                    log("Ключ сообщества не может загружать фото (VK error 27). "
-                        "Дальше публикуем без обложек.")
-                    cfg["attach_images"] = False
-                else:
-                    log(f"ПРЕДУПРЕЖДЕНИЕ: не удалось приложить обложку ({exc}). Публикуем без фото.")
-            except Exception as exc:  # noqa: BLE001
-                log(f"ПРЕДУПРЕЖДЕНИЕ: не удалось приложить обложку ({exc}). Публикуем без фото.")
+            if not vk.has_photo_token:
+                log("ПРЕДУПРЕЖДЕНИЕ: нет VK_USER_TOKEN — публикуем без обложки.")
+            else:
+                try:
+                    image, content_type = http_bytes(image_url)
+                    if not content_type.lower().startswith("image/"):
+                        raise RuntimeError(f"неожиданный Content-Type: {content_type}")
+                    clean_type = content_type.split(";")[0].strip()
+                    ext = mimetypes.guess_extension(clean_type) or ".jpg"
+                    if ext == ".jpe":
+                        ext = ".jpg"
+                    attachment = vk.upload_wall_photo(group_id, image, "cover" + ext, clean_type)
+                    log(f"Обложка загружена: {attachment}")
+                except VKError as exc:
+                    if exc.code in (5, 15, 27):
+                        log(f"ПРЕДУПРЕЖДЕНИЕ: VK_USER_TOKEN не может загружать обложки ({exc}). "
+                            "Дальше публикуем без обложек — обновите токен.")
+                        cfg["attach_images"] = False
+                    else:
+                        log(f"ПРЕДУПРЕЖДЕНИЕ: не удалось приложить обложку ({exc}). "
+                            "Пропускаем пост до следующего запуска, чтобы не публиковать без фото.")
+                        continue
+                except Exception as exc:  # noqa: BLE001
+                    log(f"ПРЕДУПРЕЖДЕНИЕ: не удалось приложить обложку ({exc}). "
+                        "Пропускаем пост до следующего запуска, чтобы не публиковать без фото.")
+                    continue
 
         try:
             post_id = vk.wall_post(group_id, message, attachment)
@@ -520,7 +570,7 @@ def main(argv=None) -> int:
         if not dry_run:
             state["last_run"] = utc_now()
             save_state(state_path, state)
-        time.sleep(2)
+        time.sleep(4)
 
     if dirty and not dry_run:
         state["last_run"] = utc_now()
