@@ -1,0 +1,12 @@
+{
+  "dzen_channel_id": "5ed0b8462240165e89010d76",
+  "vk_group_id": 244108484,
+  "vk_api_version": "5.199",
+  "message_template": "{title}\n\n{excerpt}\n\nЧитать на Дзене: {link}{hashtags}",
+  "max_excerpt": 700,
+  "hashtags": "",
+  "initial_backfill": 1,
+  "max_posts_per_run": 3,
+  "attach_images": true,
+  "dry_run": false
+}
